@@ -1,0 +1,22 @@
+{
+  "database": "drill",
+  "expected_tables": ["customers", "orders"],
+  "row_counts": {
+    "customers": 5,
+    "orders": { "min": 8 }
+  },
+  "control_records": [
+    {
+      "name": "customer 3 contact",
+      "table": "customers",
+      "key": { "id": 3 },
+      "expect": { "email": "carla@example.test" }
+    },
+    {
+      "name": "order 1003 paid",
+      "table": "orders",
+      "key": { "id": 1003 },
+      "expect": { "status": "paid", "total_cents": 4599 }
+    }
+  ]
+}
