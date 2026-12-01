@@ -54,7 +54,7 @@ Options: `--image` (default `postgres:16-alpine`; use the same major version as 
 produced the backup), `--engine docker|simulated`.
 
 Exit codes: `0` pass, `1` the backup is bad (restore failed or a check failed), `2` bad input
-(manifest or file), `3` the drill could not run (Docker down, remote `DOCKER_HOST`, query error).
+(manifest or file), `3` the drill could not run (Docker down, remote `DOCKER_HOST`, non-default `DOCKER_CONTEXT`, remote current Docker context, query error).
 The report status distinguishes `fail` (the backup's fault) from `error` (the environment's fault).
 
 ### Manifest
@@ -93,6 +93,8 @@ the pipeline (command construction, restore-failure handling, checks, report, ex
 nothing about how real `pg_restore` behaves, and the error text for the truncated file is the
 simulator's own. Command: `ENGINE=simulated bash examples/demo.sh` (the `RESULT` durations are
 near zero because nothing real runs).
+The simulator rejects any backup that is not valid JSON, so the truncated scenario here proves only that a
+restore failure is handled, not that real `pg_restore` fails on a half-written dump.
 
 ```text
 backup written: valid.dump (1100 bytes, sha256 e81cf60645cf)
@@ -181,8 +183,9 @@ exit code: 3
 With `ENGINE=docker` the intended outcome is the same exit codes: `valid` 0, `truncated` 1 (restore
 step fails because `pg_restore` reports an unexpected end of file; the exact message comes from
 PostgreSQL and is not reproduced here), `missing` 1 (only the order 1003 control record fails).
-The CI job `integration` runs this and uploads the reports; until it has run, treat this as an
-expectation, not a result.
+The CI job `integration` runs this, fails if the three exit codes are not 0, 1, 1
+(`examples/check_demo_exit_codes.sh`, itself unit-tested against the simulated demo) and uploads
+the reports; until it has run, treat this as an expectation, not a result.
 
 ## Technical decision: `docker exec` into a no-network container, not Compose plus a host `psql`
 
@@ -191,14 +194,23 @@ from the host using `psql`/`pg_restore`. Chosen instead: `docker run --network n
 (`pg_isready`, `pg_restore`, `psql`) via `docker exec`, files moved with `docker cp`.
 
 Why: the container is unreachable from any network, so "never connect to anything except the
-disposable instance" is enforced by construction rather than by checking a host name; the host needs
-no PostgreSQL client tools; and there is no port to collide with a developer's local database.
-The tool also refuses a non-local `DOCKER_HOST`, so the container cannot be created on another machine.
+disposable instance" holds for the container itself (no network, no published port) without checking
+a host name; the host needs no PostgreSQL client tools; and there is no port to collide with a
+developer's local database.
+
+Which Docker daemon receives the container is guarded separately, in three checks that run before
+`docker run`: a `DOCKER_HOST` that is not unix, npipe or loopback is refused; a `DOCKER_CONTEXT`
+other than `default` is refused; and the context the Docker config currently selects is read with
+`docker context inspect` and refused if its endpoint is not local. These are unit-tested with a
+scripted runner. On the one real Docker CLI available here (daemon down), `docker context inspect
+--format '{{.Endpoints.docker.Host}}'` printed a `unix://` path and `DOCKER_CONTEXT=remote` was refused
+with exit 3; a context with a remote endpoint was never tested against a real CLI (PENDING). Anything that changes the daemon in a way those three
+checks cannot see (for example a wrapper script named `docker`) is out of scope.
 
 Trade-off accepted: the client tools are the ones inside the image, so the restore runs with that
 image's `pg_restore` version, which must match the server version that made the dump; each query is a
 `docker exec` round trip (fine for a handful of checks, wrong for thousands); and it depends on the
-Docker CLI being present, so there is no Compose file in this repo. Checks only issue `count(*)`
+Docker CLI being present, so there is no Compose file in this repo. This departs from the original brief (Python, PostgreSQL and Docker Compose); it is a deliberate deviation that the project owner has not yet signed off on. Checks only issue `count(*)`
 queries, which keeps the output parsing trivial.
 
 ## Tests
@@ -218,8 +230,9 @@ engine.
 
 Ran locally (macOS arm64, Apple M2, Python 3.12.13 in the uv venv, uv-locked ruff and mypy):
 
-- `uv run pytest -q`: unit tests pass, the 3 integration tests are skipped.
-- `ruff check`, `ruff format --check`, `mypy --strict`: clean.
+- `uv run pytest -q`: 67 passed, 3 skipped (the 3 real-Docker integration tests), after a clean reinstall from the lockfile.
+- `ruff check`, `ruff format --check`, `mypy --strict` (20 files): clean.
+- `examples/check_demo_exit_codes.sh` on the simulated demo: exit codes 0 1 1.
 - The simulated demo above, and the Docker-down and remote-host outputs above.
 
 **PENDING, not run on any machine yet** (they run in the CI `integration` job on a GitHub runner):
