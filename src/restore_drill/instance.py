@@ -12,6 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from types import TracebackType
 
+from .guard import UnsafeTargetError, ensure_local_endpoint
 from .runner import CommandResult, Runner
 
 LABEL = "restore-drill=1"
@@ -46,12 +47,33 @@ class DockerInstance:
         self.name = name or f"restore-drill-{secrets.token_hex(4)}"
         self._started = False
 
+    def _ensure_local_context(self) -> None:
+        """Refuse a Docker context (from the config file) that points at a remote daemon."""
+        res = self.runner.run(
+            ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], 30
+        )
+        if res.ok:
+            try:
+                ensure_local_endpoint(res.stdout)
+            except UnsafeTargetError as exc:
+                raise EnvironmentFailure(f"{exc} (current Docker context)") from exc
+
     def start(self) -> None:
+        try:
+            self._start()
+        except EnvironmentFailure:
+            self.stop()  # `with` does not call __exit__ when __enter__ raises
+            raise
+
+    def _start(self) -> None:
+        self._ensure_local_context()
         daemon = self.runner.run(["docker", "version", "--format", "{{.Server.Version}}"], 30)
         if not daemon.ok:
             raise EnvironmentFailure(
                 "Docker daemon not reachable: " + (daemon.stderr.strip() or "no output")
             )
+        # Set before `docker run`: a timeout can leave a container the daemon did create.
+        self._started = True
         res = self.runner.run(
             [
                 "docker",
@@ -73,7 +95,6 @@ class DockerInstance:
         )
         if not res.ok:
             raise EnvironmentFailure("docker run failed: " + res.stderr.strip())
-        self._started = True
         self._wait_ready()
 
     def _wait_ready(self) -> None:
@@ -101,8 +122,9 @@ class DockerInstance:
         if not self._started:
             return True
         res = self.runner.run(["docker", "rm", "-f", self.name], 60)
-        self._started = not res.ok
-        return res.ok
+        gone = res.ok or "no such container" in res.stderr.lower()
+        self._started = not gone
+        return gone
 
     def __enter__(self) -> DockerInstance:
         self.start()

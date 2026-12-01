@@ -65,10 +65,17 @@ def main(argv: Sequence[str] | None = None, runner: Runner | None = None) -> int
             print(f"backup written: {res.path} ({res.size_bytes} bytes, sha256 {res.sha256[:12]})")
             return 0
         manifest = load_manifest(args.manifest)
+        if not args.report.parent.is_dir():
+            print(f"error: report directory does not exist: {args.report.parent}", file=sys.stderr)
+            return 2
         report = run_drill(
             args.backup, manifest, runner, args.image, shown_as=str(args.backup), clock=Clock()
         )
-        report.write(args.report)
+        try:
+            report.write(args.report)
+        except OSError as exc:
+            print(f"error: cannot write report: {exc}", file=sys.stderr)
+            return 2
         for c in report.checks:
             detail = f" - {c.message}" if c.message else ""
             print(f"[{c.status.upper():7}] {c.name}{detail}")

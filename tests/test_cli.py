@@ -111,3 +111,47 @@ def test_remote_docker_host_exit_3(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     )
     assert code == 3
     assert json.loads((tmp_path / "r.json").read_text())["status"] == "error"
+
+
+def test_unwritable_report_path_is_rejected_before_the_drill_runs(tmp_path: Path) -> None:
+    from .helpers import ScriptedRunner
+
+    backup = tmp_path / "b.dump"
+    backup.write_bytes(b"x")
+    runner = ScriptedRunner()
+    code = main(
+        [
+            "verify",
+            "--backup",
+            str(backup),
+            "--manifest",
+            str(EXAMPLES / "manifest.json"),
+            "--report",
+            str(tmp_path / "no-such-dir" / "r.json"),
+        ],
+        runner=runner,
+    )
+    assert code == 2
+    assert runner.calls == []
+
+
+def test_report_write_oserror_is_reported_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    backup = tmp_path / "b.dump"
+    backup.write_bytes(b"x")
+    report_dir = tmp_path / "is-a-dir"
+    report_dir.mkdir()
+    code = run_cli(
+        "verify",
+        "--engine",
+        "simulated",
+        "--backup",
+        str(backup),
+        "--manifest",
+        str(EXAMPLES / "manifest.json"),
+        "--report",
+        str(report_dir),
+    )
+    assert code == 2
+    assert "cannot write report" in capsys.readouterr().err

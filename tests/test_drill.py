@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from restore_drill.drill import create_backup, run_drill
+from restore_drill.instance import EnvironmentFailure
 from restore_drill.manifest import load_manifest
 from restore_drill.report import ERROR, FAIL, PASS
 from restore_drill.runner import CommandResult
@@ -146,3 +147,75 @@ def test_duration_comes_from_injected_clock(tmp_path: Path) -> None:
     backup = make_backup(tmp_path, "seed_valid.sql")
     report = run_drill(backup, MANIFEST, SimulatedRunner(), IMAGE, clock=fake_clock(), env={})
     assert report.duration_seconds > 0 and report.started_at.startswith("2026-01-01")
+
+
+def test_remote_docker_context_in_config_refused_before_container_is_created(
+    tmp_path: Path,
+) -> None:
+    """A `docker context use` pointing at a remote daemon must not get a container."""
+    backup = make_backup(tmp_path, "seed_valid.sql")
+
+    def handler(argv: list[str]) -> CommandResult | None:
+        if argv[:3] == ["docker", "context", "inspect"]:
+            return CommandResult(0, "tcp://prod-db.example:2376\n")
+        return None
+
+    runner = ScriptedRunner(handler)
+    report = run_drill(backup, MANIFEST, runner, IMAGE, clock=fake_clock(), env={})
+    assert report.status == ERROR
+    assert "non-local" in report.steps[1].detail
+    assert not any(a[:2] in (["docker", "run"], ["docker", "cp"]) for a in runner.calls)
+
+
+def test_docker_run_failure_still_attempts_container_removal(tmp_path: Path) -> None:
+    """If `docker run` times out after the daemon made the container, it must not leak."""
+    backup = make_backup(tmp_path, "seed_valid.sql")
+
+    def handler(argv: list[str]) -> CommandResult | None:
+        if argv[:2] == ["docker", "run"]:
+            return CommandResult(124, "", "timed out after 300s: docker")
+        return None
+
+    runner = ScriptedRunner(handler)
+    report = run_drill(backup, MANIFEST, runner, IMAGE, clock=fake_clock(), env={})
+    assert report.status == ERROR
+    run_call = next(a for a in runner.calls if a[:2] == ["docker", "run"])
+    name = run_call[run_call.index("--name") + 1]
+    assert ["docker", "rm", "-f", name] in runner.calls
+    assert report.steps[-1].name == "cleanup" and report.steps[-1].status == PASS
+
+
+def test_docker_run_failure_with_no_container_is_not_a_cleanup_error(tmp_path: Path) -> None:
+    backup = make_backup(tmp_path, "seed_valid.sql")
+
+    def handler(argv: list[str]) -> CommandResult | None:
+        if argv[:2] == ["docker", "run"]:
+            return CommandResult(125, "", "pull access denied")
+        if argv[:2] == ["docker", "rm"]:
+            return CommandResult(
+                1, "", f"Error response from daemon: No such container: {argv[-1]}"
+            )
+        return None
+
+    runner = ScriptedRunner(handler)
+    report = run_drill(backup, MANIFEST, runner, IMAGE, clock=fake_clock(), env={})
+    assert report.steps[-1].name == "cleanup" and report.steps[-1].status == PASS
+
+
+def test_create_backup_cleans_up_when_container_never_becomes_ready(tmp_path: Path) -> None:
+    def handler(argv: list[str]) -> CommandResult | None:
+        if argv[:2] == ["docker", "exec"] and "pg_isready" in argv:
+            return CommandResult(2, "", "no response")
+        return None
+
+    runner = ScriptedRunner(handler)
+    clock = fake_clock()
+    try:
+        create_backup(
+            EXAMPLES / "seed_valid.sql", tmp_path / "o.dump", runner, IMAGE, clock=clock, env={}
+        )
+    except EnvironmentFailure:
+        pass
+    else:
+        raise AssertionError("expected EnvironmentFailure")
+    assert any(a[:3] == ["docker", "rm", "-f"] for a in runner.calls)

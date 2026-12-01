@@ -102,6 +102,11 @@ def parse_manifest(data: Any) -> Manifest:
         if not key:
             raise ManifestError(f"control_records[{i}].key must not be empty")
         expect = _scalar_map(item.get("expect", {}), f"control_records[{i}].expect")
+        clash = sorted(c for c in key if c in expect and expect[c] != key[c])
+        if clash:
+            raise ManifestError(
+                f"control_records[{i}]: expect disagrees with key on column(s) {', '.join(clash)}"
+            )
         name = item.get("name") or f"{item['table']} {json.dumps(key, sort_keys=True)}"
         controls.append(ControlRecord(str(name), item["table"], key, expect))
 

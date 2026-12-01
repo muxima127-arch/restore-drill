@@ -34,3 +34,17 @@ def test_parses_counts_and_controls() -> None:
 def test_rejects_invalid(bad: object) -> None:
     with pytest.raises(ManifestError):
         parse_manifest(bad)
+
+
+def test_key_and_expect_may_not_disagree_on_a_column() -> None:
+    with pytest.raises(ManifestError, match="id"):
+        parse_manifest(
+            {"control_records": [{"table": "o", "key": {"id": 1003}, "expect": {"id": 9999}}]}
+        )
+
+
+def test_key_and_expect_may_repeat_the_same_value() -> None:
+    m = parse_manifest(
+        {"control_records": [{"table": "o", "key": {"id": 1003}, "expect": {"id": 1003}}]}
+    )
+    assert m.control_records[0].key == {"id": 1003}

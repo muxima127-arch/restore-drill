@@ -69,6 +69,8 @@ class SimulatedRunner:
         self.calls.append(a)
         if a[:2] == ["docker", "version"]:
             return CommandResult(0, "simulated\n")
+        if a[:3] == ["docker", "context", "inspect"]:
+            return CommandResult(0, "unix:///simulated.sock\n")
         if a[:2] == ["docker", "run"]:
             name = a[a.index("--name") + 1]
             self.containers[name] = {}

@@ -48,11 +48,11 @@ jobs:
         env:
           RESTORE_DRILL_INTEGRATION: "1"
         run: uv run pytest -q tests/test_integration.py -rA
-      - name: "Demo against real PostgreSQL (expected exit codes 0, 1, 1)"
+      - name: "Demo against real PostgreSQL (fails unless exit codes are 0, 1, 1)"
         run: |
-          set +e
           export PATH="$PWD/.venv/bin:$PATH"
           ENGINE=docker bash examples/demo.sh | tee demo-out-log.txt
+          bash examples/check_demo_exit_codes.sh demo-out-log.txt
       - name: Upload reports
         if: always()
         uses: actions/upload-artifact@v4
